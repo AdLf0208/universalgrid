@@ -1,6 +1,14 @@
 {
   "model": {
-    "model": "universalgrid:item/wireless_universal_grid",
-    "type": "minecraft:model"
+    "type": "minecraft:condition",
+    "property": "universalgrid:bound",
+    "on_true": {
+      "type": "minecraft:model",
+      "model": "universalgrid:item/wireless_universal_grid/active"
+    },
+    "on_false": {
+      "type": "minecraft:model",
+      "model": "universalgrid:item/wireless_universal_grid/inactive"
+    }
   }
 }

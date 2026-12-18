@@ -7,10 +7,12 @@
 //! here with no game access and `cargo test` alone exercises them.
 //!
 //! The item's second half — picking one of the three wireless grids to open —
-//! is not expressible at this pin: the parent ports ship neither
-//! `refinedstorage:wireless_grid` nor `refinedstorage:wireless_autocrafting_monitor`,
-//! and `refinedstorage_quartz_arsenal:wireless_crafting_grid` is an inert item.
-//! That is recorded as a gap in `notes.md`, not faked here.
+//! is a documented partial: the switch key's selector ships, its wireless
+//! entry opens, and the other two entries name their parent items, which this
+//! pack does not ship (the parent port lacks
+//! `refinedstorage:wireless_autocrafting_monitor`, and
+//! `refinedstorage_quartz_arsenal:wireless_crafting_grid` is an inert item; a
+//! port never calls another port's Rust). See `notes.md`, not faked here.
 
 /// Upstream's buffer size (`DefaultEnergyUsage.WIRELESS_UNIVERSAL_GRID_CAPACITY`).
 pub const CAPACITY: u32 = 1_000;
@@ -24,6 +26,132 @@ pub const ROWS: u8 = 6;
 pub const SLOTS: usize = 54;
 /// The title the opened menu carries.
 pub const TITLE: &str = "Wireless Universal Grid";
+/// The conditional item model property this mod owns. Upstream's models select
+/// on `refinedstorage:network_bound_active`, a property of the parent, and the
+/// parent registers none; the pin's `item_model_property` hook is the
+/// registration for a mod's own property, so this port answers its own.
+pub const MODEL_PROPERTY: &str = "universalgrid:bound";
+/// The item this mod exists for.
+pub const WIRELESS: &str = "universalgrid:wireless_universal_grid";
+/// The creative variant: the same grid, never spending energy.
+pub const WIRELESS_CREATIVE: &str = "universalgrid:creative_wireless_universal_grid";
+/// The parent's creative tab, `<mod id>:<file name>` of
+/// `data/refinedstorage/horizon/creative_tab/refinedstorage.json`.
+pub const CREATIVE_TAB: &str = "refinedstorage:refinedstorage";
+/// The two grids this port adds to that tab, in the parent's order.
+pub const CREATIVE_TAB_ITEMS: [&str; 2] = [WIRELESS, WIRELESS_CREATIVE];
+/// The open key mapping's id within this mod (upstream's
+/// `key.universalgrid.open_wireless_universal_grid` translation key is its label).
+pub const KEY_OPEN: &str = "open_wireless_universal_grid";
+/// The switch key mapping's id (upstream's
+/// `key.universalgrid.switch_wireless_universal_grid_type`).
+pub const KEY_SWITCH: &str = "switch_wireless_universal_grid_type";
+/// The play payload the open key sends to the server: no data, the server reads
+/// the held stack.
+pub const PAYLOAD_OPEN: &str = "universalgrid:open_grid";
+/// The play payload the selector sends: one byte, the chosen [`GridType`]'s index.
+pub const PAYLOAD_SELECT: &str = "universalgrid:select_grid_type";
+
+/// One selector entry's size in GUI pixels.
+pub const ENTRY: [f32; 2] = [120.0, 22.0];
+/// The ring's radius: each entry's centre sits this far from the screen's.
+pub const RING_RADIUS: f32 = 80.0;
+
+/// The three grid types the universal grid selects between (upstream's
+/// `GridTypes`): the item opens one of the three parent wireless grids,
+/// according to the type picked in the radial menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridType {
+    /// The wireless grid: shipped by this port's parent.
+    Wireless,
+    /// The wireless crafting grid: the parent's item is inert in this pack.
+    Crafting,
+    /// The wireless autocrafting monitor: absent from this pack's ports.
+    Monitor,
+}
+
+impl GridType {
+    /// The selector's entries, in upstream's order.
+    pub const ALL: [Self; 3] = [Self::Wireless, Self::Crafting, Self::Monitor];
+
+    /// The entry's on-screen label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wireless => "Wireless Grid",
+            Self::Crafting => "Crafting Grid",
+            Self::Monitor => "Autocrafting Monitor",
+        }
+    }
+
+    /// The parent item whose behaviour this type needs: `None` for the one
+    /// this port ships, the parent's id for the two this pack does not.
+    pub fn parent(self) -> Option<&'static str> {
+        match self {
+            Self::Wireless => None,
+            Self::Crafting => Some("refinedstorage_quartz_arsenal:wireless_crafting_grid"),
+            Self::Monitor => Some("refinedstorage:wireless_autocrafting_monitor"),
+        }
+    }
+
+    /// The entry's byte in the select payload.
+    pub fn index(self) -> u8 {
+        match self {
+            Self::Wireless => 0,
+            Self::Crafting => 1,
+            Self::Monitor => 2,
+        }
+    }
+
+    /// The type a select payload byte names, `None` for an unknown one.
+    pub fn from_index(byte: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|grid| grid.index() == byte)
+    }
+}
+
+/// Whether `at` is inside `rect` (`[x, y, w, h]`), the half-open test the game's
+/// widgets use.
+fn inside([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
+    px >= x && py >= y && px < x + w && py < y + h
+}
+
+/// The three entry rectangles of a selector screen `gui` pixels big, in entry
+/// order: the top, then 120 degrees clockwise (bottom right), then bottom left.
+pub fn entry_rects(gui: [f32; 2]) -> [[f32; 4]; 3] {
+    let [width, height] = gui;
+    let (cx, cy) = (width / 2.0, height / 2.0);
+    [-90.0_f32, 30.0, 150.0].map(|degrees| {
+        let angle = degrees.to_radians();
+        [
+            cx + RING_RADIUS * angle.cos() - ENTRY[0] / 2.0,
+            cy + RING_RADIUS * angle.sin() - ENTRY[1] / 2.0,
+            ENTRY[0],
+            ENTRY[1],
+        ]
+    })
+}
+
+/// The entry of `index` on a `gui`-sized selector, `None` past the three.
+pub fn entry_rect(index: usize, gui: [f32; 2]) -> Option<[f32; 4]> {
+    entry_rects(gui).get(index).copied()
+}
+
+/// The entry under `at` (the screen's mouse), if any.
+pub fn entry_at(gui: [f32; 2], at: [f32; 2]) -> Option<GridType> {
+    entry_rects(gui)
+        .into_iter()
+        .position(|rect| inside(rect, at))
+        .and_then(|index| GridType::ALL.get(index).copied())
+}
+
+/// The item ids this port adds to the creative tab `tab`: both grids in the
+/// parent's tab, nothing in any other tab (vanilla's or another mod's).
+pub fn creative_tab_entries(tab: &str) -> &'static [&'static str] {
+    if tab == CREATIVE_TAB {
+        &CREATIVE_TAB_ITEMS
+    } else {
+        &[]
+    }
+}
 
 /// A bound grid: the dimension and the block position.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +278,40 @@ pub fn first_free(occupied: &[bool]) -> Option<usize> {
     occupied.iter().position(|taken| !taken)
 }
 
+/// Whether the active model draws: the item is bound to a grid, which is
+/// upstream's `network_bound_active` in this port's terms.
+pub fn model_active(link: Option<&Link>) -> bool {
+    link.is_some()
+}
+
+/// What one hand holds, as the open key's rule sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holding {
+    /// A wireless universal grid (either variant).
+    Grid,
+    /// Anything else, or nothing.
+    Other,
+}
+
+/// The hand the open key acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenHand {
+    /// The main hand (the selected hotbar slot).
+    Main,
+    /// The off hand.
+    Off,
+}
+
+/// Which hand the open key opens from: the main hand's grid first, then the
+/// off hand's, `None` when neither holds one.
+pub fn key_hand(main: Holding, off: Holding) -> Option<OpenHand> {
+    match (main, off) {
+        (Holding::Grid, _) => Some(OpenHand::Main),
+        (Holding::Other, Holding::Grid) => Some(OpenHand::Off),
+        (Holding::Other, Holding::Other) => None,
+    }
+}
+
 /// The `/universalgrid info` line for a held item.
 pub fn info_line(link: Option<&Link>, energy: u32, creative: bool) -> String {
     let bound = match link {
@@ -231,6 +393,60 @@ mod tests {
     }
 
     #[test]
+    fn the_bound_item_draws_the_active_model() {
+        let link = Link::new("minecraft:the_end", [43, 64, 0]);
+        assert!(
+            model_active(Some(&link)),
+            "a bound stack draws the active model"
+        );
+        assert!(
+            !model_active(None),
+            "an unbound stack draws the inactive model"
+        );
+    }
+
+    #[test]
+    fn the_parent_tab_lists_both_grids() {
+        assert_eq!(
+            creative_tab_entries(CREATIVE_TAB),
+            CREATIVE_TAB_ITEMS.as_slice(),
+            "the parent tab lists both grids, in order"
+        );
+        for other in [
+            "minecraft:ingredients",
+            "refinedstorage:other",
+            "universalgrid:own",
+            "",
+        ] {
+            assert!(
+                creative_tab_entries(other).is_empty(),
+                "listed in {other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_open_key_prefers_the_main_hand_then_the_off_hand() {
+        use Holding::{Grid, Other};
+        assert_eq!(
+            key_hand(Grid, Grid),
+            Some(OpenHand::Main),
+            "the main hand's grid wins when both hands hold one"
+        );
+        assert_eq!(
+            key_hand(Other, Grid),
+            Some(OpenHand::Off),
+            "the off hand opens when the main hand holds something else"
+        );
+        assert_eq!(key_hand(Grid, Other), Some(OpenHand::Main));
+        assert_eq!(
+            key_hand(Other, Other),
+            None,
+            "neither hand holds a grid: nothing opens"
+        );
+    }
+
+    #[test]
     fn the_info_line_names_the_bound_grid_and_the_energy() {
         let link = Link::new("minecraft:the_end", [43, 64, 0]);
         assert_eq!(
@@ -261,6 +477,73 @@ mod tests {
                 refusal.message().ends_with('.'),
                 "{refusal:?} has no sentence"
             );
+        }
+    }
+
+    #[test]
+    fn the_selector_opens_only_the_shipped_grid() {
+        let opens: Vec<GridType> = GridType::ALL
+            .into_iter()
+            .filter(|grid| grid.parent().is_none())
+            .collect();
+        assert_eq!(
+            opens,
+            vec![GridType::Wireless],
+            "only the shipped grid can open"
+        );
+        assert_eq!(
+            GridType::Crafting.parent(),
+            Some("refinedstorage_quartz_arsenal:wireless_crafting_grid"),
+            "the crafting entry names its inert parent"
+        );
+        assert_eq!(
+            GridType::Monitor.parent(),
+            Some("refinedstorage:wireless_autocrafting_monitor"),
+            "the monitor entry names its absent parent"
+        );
+        for grid in GridType::ALL {
+            assert!(!grid.label().is_empty(), "{grid:?} has no label");
+        }
+    }
+
+    #[test]
+    fn every_entry_has_a_payload_byte() {
+        for (index, grid) in GridType::ALL.into_iter().enumerate() {
+            assert_eq!(usize::from(grid.index()), index);
+            assert_eq!(GridType::from_index(grid.index()), Some(grid));
+        }
+        assert_eq!(GridType::from_index(3), None, "past the three entries");
+    }
+
+    #[test]
+    fn the_selector_entries_hit_test_where_they_are() {
+        let gui = [427.0, 240.0];
+        for grid in GridType::ALL {
+            let index = usize::from(grid.index());
+            let rect = entry_rect(index, gui).expect("three entries");
+            let centre = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
+            assert_eq!(entry_at(gui, centre), Some(grid), "{grid:?} at {centre:?}");
+        }
+        assert_eq!(
+            entry_at(gui, [213.5, 120.0]),
+            None,
+            "the ring's middle is no entry"
+        );
+        assert_eq!(entry_at(gui, [0.0, 0.0]), None, "a corner is no entry");
+        assert_eq!(entry_rect(3, gui), None, "there are three entries");
+    }
+
+    #[test]
+    fn the_entries_do_not_overlap() {
+        // The smallest GUI scale the window might use.
+        let gui = [320.0, 200.0];
+        let rects = entry_rects(gui);
+        for (index, a) in rects.iter().enumerate() {
+            for b in &rects[index + 1..] {
+                let x = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+                let y = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+                assert!(x <= 0.0 || y <= 0.0, "{a:?} overlaps {b:?}");
+            }
         }
     }
 }

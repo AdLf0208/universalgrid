@@ -3,13 +3,13 @@
 # because the item opens the parent's grid block entity and its tick. The
 # launcher's `native-build` takes a folder of mods; `launcher-game.sh` takes one
 # port, so this wrapper does the two-mod build and then exports it where
-# `launcher-game.sh env universalgrid` looks.
+# `hosted workflow env (gh-slice.sh) universalgrid` looks.
 #
 #   ports/universalgrid/tools/bundle-game.sh build   # build + export
 #   ports/universalgrid/tools/bundle-game.sh env     # the exports the e2e reads
 #
 # The control game is the same Nightly without any package: run
-# `ports/tools/launcher-game.sh build universalgrid` once, which exports it.
+# `ports/tools/gh-slice.sh prepare (hosted) universalgrid` once, which exports it.
 set -uo pipefail
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
@@ -17,9 +17,9 @@ PORT=$(cd "$TOOLS/.." && pwd)
 CAMPAIGN=$(cd "$PORT/../.." && pwd)
 ROOT=$CAMPAIGN/ports
 
-LAUNCHER_VERSION=0.2.92
+LAUNCHER_VERSION=0.2.110
 LAUNCHER=$ROOT/_shared/bin/launcher-$LAUNCHER_VERSION/horizon-launcher
-SDK_PIN=0a875da91dbb0fdcb7ba8c42c11341aa229af51a
+SDK_PIN=7ec3f5b46c2cd06bff377e8080bffef3e7edff19
 PIN=${SDK_PIN:0:7}
 E2E_ROOT=${HORIZON_E2E_ROOT:-$HOME/.cache/horizon-e2e}
 DATA=$E2E_ROOT/root/data
@@ -27,7 +27,7 @@ CONFIG=$E2E_ROOT/root/config
 HOME_DIR=$E2E_ROOT/root/home
 VERSIONS=$DATA/horizon-launcher/versions
 INSTANCE=${HORIZON_E2E_INSTANCE:-e2e}
-NIGHTLY=nightly-2026-11-20-0a875da
+NIGHTLY=nightly-2026-12-13-7ec3f5b
 
 die() { echo "bundle-game: $*" >&2; exit "${2:-1}"; }
 

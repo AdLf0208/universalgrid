@@ -17,23 +17,26 @@
 //! works in either hand: the main hand's slot is the selected one, the off hand's
 //! is 40.
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
-    self, BlockEntityRef, BlockKey, Command, CommandArgumentValue, CommandSource, ComponentId,
-    ComponentTypesEvent, EnergyHandler, Flow, Hand, Host, HostSide, HostTransaction, ITEM_ENERGY,
-    InteractionResult, ItemComponentEnergy, ItemKey, ItemPart, ItemResource, ItemStack,
-    LevelTickPostEvent, MenuClickedEvent, MenuClosedEvent, MenuReplace, PlayerRef,
-    RegisterCommandsEvent, Registrar, RightClickBlockEvent, RunModCommandEvent, ServerHost, Tag,
-    Text, TooltipEvent, UseItemEvent,
+    self, BlockEntityRef, BlockKey, BuildCreativeModeTabContentsEvent, ClientHost, Command,
+    CommandArgumentValue, CommandSource, ComponentId, ComponentTypesEvent, EnergyHandler, Flow,
+    Hand, Host, HostSide, HostTransaction, IPayloadContext, IPayloadHandler, ITEM_ENERGY,
+    InteractionResult, ItemComponentEnergy, ItemKey, ItemModelPropertyEvent, ItemPart,
+    ItemResource, ItemStack, KeyRegistration, LevelTickPostEvent, MenuClickedEvent,
+    MenuClosedEvent, MenuReplace, PayloadBytes, PayloadHandleError, PayloadId, PlayerRef,
+    RegisterCommandsEvent, Registrar, RightClickBlockEvent, RunModCommandEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenRenderPostEvent, ServerHost, Tag, Text, TooltipEvent,
+    UseItemEvent,
 };
 
 use crate::runtime::{self, Link, Refusal};
 
 /// The item this mod exists for.
-const ITEM: &str = "universalgrid:wireless_universal_grid";
+const ITEM: &str = runtime::WIRELESS;
 /// The creative variant: never spends energy.
-const CREATIVE: &str = "universalgrid:creative_wireless_universal_grid";
+const CREATIVE: &str = runtime::WIRELESS_CREATIVE;
 /// The component that remembers the bound grid, a string `<dimension>@<x>,<y>,<z>`.
 const LINK: &str = "universalgrid:link";
 /// The component the buffer lives in, an int (`ItemComponentEnergy`).
@@ -41,6 +44,32 @@ const ENERGY: &str = "universalgrid:energy";
 
 /// The block the item binds to, as the parent port declares it.
 const GRID_BLOCK: &str = "refinedstorage:grid";
+
+/// The mod id the open key mapping is owned by (the package id).
+const MOD_ID: &str = "universalgrid";
+
+/// The open mapping's default key. The jar's own default is Java code this
+/// port does not read; `J` is bound by no vanilla mapping at this pin.
+const OPEN_KEY: &str = "key.keyboard.j";
+
+/// The switch mapping's default key, for the same reason; `K` is unbound.
+const SWITCH_KEY: &str = "key.keyboard.k";
+
+/// The `ScreenView.id` every mod's own screen reports.
+const MOD_SCREEN: &str = "mod";
+
+/// The selector's dim backdrop over the world.
+const BACKDROP: u32 = 0xC0_10_10_14;
+/// An entry's box.
+const ENTRY_BG: u32 = 0xFF_33_33_3D;
+/// The entry under the mouse.
+const ENTRY_HOVER: u32 = 0xFF_55_55_66;
+/// An entry's label and the hint line.
+const LABEL: u32 = 0xFF_FF_FF_FF;
+/// A blocked entry's parent id.
+const BLOCKED: u32 = 0xFF_FF_70_70;
+/// The title.
+const HEADING: u32 = 0xFF_FF_D4_60;
 
 /// The off hand's inventory number (`Inventory`'s 40; `ItemPlace` calls it -106).
 const OFF_HAND: u32 = 40;
@@ -115,6 +144,31 @@ pub(crate) fn register(registrar: &mut dyn Registrar) {
             )) as Box<dyn EnergyHandler>)
         });
     }
+    // Upstream's `KeyMappings`: the open key is a Controls entry, and the
+    // press asks the server to open the held grid's view. The label is the
+    // jar's carried translation key.
+    registrar.register_key_mapping(
+        KeyRegistration::new(runtime::KEY_OPEN, OPEN_KEY)
+            .label("key.universalgrid.open_wireless_universal_grid"),
+    );
+    // The switch key opens the type selector (the jar's radial menu).
+    registrar.register_key_mapping(
+        KeyRegistration::new(runtime::KEY_SWITCH, SWITCH_KEY)
+            .label("key.universalgrid.switch_wireless_universal_grid_type"),
+    );
+    // The key's server side: a negotiated play payload this mod owns, carrying no
+    // data (the server reads the held stack). Registered through the payload
+    // event, not as a raw channel: a raw channel is absent from the negotiation
+    // offer, so the client's send to it would answer UnsupportedPeer.
+    registrar.payload_handlers().registrar("1").play_to_server(
+        PayloadId(runtime::PAYLOAD_OPEN.to_owned()),
+        Arc::new(OpenPayload),
+    );
+    // The selector's choice: one byte, the grid type's index.
+    registrar.payload_handlers().registrar("1").play_to_server(
+        PayloadId(runtime::PAYLOAD_SELECT.to_owned()),
+        Arc::new(SelectPayload),
+    );
 }
 
 pub(crate) fn register_component_types(event: &mut ComponentTypesEvent<'_>) {
@@ -123,6 +177,37 @@ pub(crate) fn register_component_types(event: &mut ComponentTypesEvent<'_>) {
 }
 
 // --- the items -------------------------------------------------------------
+
+/// The conditional item model property the carried models select on: the
+/// active model for a bound stack, the inactive one otherwise. Upstream selects
+/// on the parent's `refinedstorage:network_bound_active`, which the parent never
+/// registers; the pin's hook is the registration for a mod's own property, so
+/// this port answers `universalgrid:bound` from the link it already stores.
+pub(crate) fn on_item_model_property(event: &mut ItemModelPropertyEvent<'_>) {
+    if event.property != runtime::MODEL_PROPERTY {
+        return;
+    }
+    event.value = runtime::model_active(link_of(event.stack).as_ref());
+}
+
+/// The creative tab's stacks: both grids go into the parent's tab, in order,
+/// as the tabs' contents are built. The hook is asked for every item tab, so
+/// the tab id decides; another mod's tab is a plain `<mod id>:<name>` string.
+pub(crate) fn on_build_creative_mode_tab_contents(
+    event: &mut BuildCreativeModeTabContentsEvent<'_>,
+) {
+    let keys = keys();
+    for id in runtime::creative_tab_entries(event.tab) {
+        let key = if *id == runtime::WIRELESS {
+            keys.normal
+        } else if *id == runtime::WIRELESS_CREATIVE {
+            keys.creative
+        } else {
+            continue;
+        };
+        event.items.push(ItemStack::of(key));
+    }
+}
 
 /// The Wireless Universal Grid's Part: use to open the bound grid's view, and
 /// the tooltip that says what it is bound to.
@@ -398,6 +483,231 @@ fn grid_entity(host: &mut dyn ServerHost, open: &Open) -> Option<BlockEntityRef>
     }
     let level = host.level(&open.dimension)?;
     host.block_entity(level, open.pos)
+}
+
+// --- the open key ----------------------------------------------------------
+
+/// The stack in `hand`, for the key's hand rule.
+fn hand_stack(host: &dyn ServerHost, player: &PlayerRef, hand: Hand) -> Option<ItemStack> {
+    stack_at(player, host, hand_slot(player, host, hand)?)
+}
+
+/// One client tick: a click of either mapping acts. The open mapping asks the
+/// server to open the held grid's view; the switch mapping opens this mod's own
+/// type selector, and a choice made there last tick is sent now (the screen
+/// hooks are read-only, so they only record it). The stack is the server's, so
+/// the client only asks. `consume_click` takes the click the control socket's
+/// `key` and the window's press both set (`KeyMapping.click`); the physical-key
+/// hook would not hear the socket, so it is not the path used here. Behind a
+/// screen there is no click to take, which is the same rule the game applies.
+pub(crate) fn on_client_tick_post(host: &mut dyn ClientHost) {
+    // The selector's choice is answered even while its screen is open (and
+    // `playing` is false then): the choice closes the screen and goes out.
+    if let Some(grid) = with_pending(Option::take) {
+        // A blocked entry keeps the selector up (its refusal is chat behind the
+        // screen); an openable one closes it: the menu replaces it.
+        if grid.parent().is_none() {
+            host.mod_screen_close(MOD_ID);
+        }
+        let id = PayloadId(runtime::PAYLOAD_SELECT.to_owned());
+        if let Err(error) = host.send_payload_to_server(&id, PayloadBytes(vec![grid.index()])) {
+            let line = format!("The grid type could not reach the server ({error:?}).");
+            let _ = host.chat_line(Text::literal(line));
+        }
+    }
+    if !host.playing() {
+        return;
+    }
+    if host.consume_click(MOD_ID, runtime::KEY_SWITCH) {
+        // The selector is this mod's own screen; the game refuses it over another.
+        host.mod_screen_open(MOD_ID);
+    }
+    if !host.consume_click(MOD_ID, runtime::KEY_OPEN) {
+        return;
+    }
+    let id = PayloadId(runtime::PAYLOAD_OPEN.to_owned());
+    if let Err(error) = host.send_payload_to_server(&id, PayloadBytes(Vec::new())) {
+        let line = format!("The open key could not reach the server ({error:?}).");
+        let _ = host.chat_line(Text::literal(line));
+    }
+}
+
+/// The selector choice a click recorded, waiting for the next tick to send it.
+static PENDING: Mutex<Option<runtime::GridType>> = Mutex::new(None);
+
+fn with_pending<R>(f: impl FnOnce(&mut Option<runtime::GridType>) -> R) -> R {
+    let mut guard = PENDING
+        .lock()
+        .expect("the selector's pending choice lock is held for one call");
+    f(&mut guard)
+}
+
+// --- the selector screen ----------------------------------------------------
+
+/// The selector's own drawing: the three grid types on a ring, each blocked
+/// entry naming the parent item it needs. Only over this mod's own screen.
+pub(crate) fn on_screen_render_post(host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+    if event.screen.id != MOD_SCREEN || host.mod_screen() != Some(MOD_ID) {
+        return;
+    }
+    let rect = event.screen.rect;
+    let gui = [rect[2], rect[3]];
+    let mouse = event.screen.mouse;
+    let draw = &mut *event.draw;
+    draw.fill(rect, BACKDROP);
+    let title = "Universal Grid type";
+    let width = draw.text_width(title);
+    draw.text(
+        title,
+        [gui[0] / 2.0 - width / 2.0, gui[1] / 2.0 - 116.0],
+        HEADING,
+        true,
+    );
+    let hovered = runtime::entry_at(gui, mouse);
+    for grid in runtime::GridType::ALL {
+        let Some(entry) = runtime::entry_rect(usize::from(grid.index()), gui) else {
+            continue;
+        };
+        let color = if hovered == Some(grid) {
+            ENTRY_HOVER
+        } else {
+            ENTRY_BG
+        };
+        draw.fill(entry, color);
+        let label = grid.label();
+        let width = draw.text_width(label);
+        draw.text(
+            label,
+            [entry[0] + (entry[2] - width) / 2.0, entry[1] + 7.0],
+            LABEL,
+            false,
+        );
+        if let Some(parent) = grid.parent() {
+            let width = draw.text_width(parent);
+            draw.text(
+                parent,
+                [
+                    entry[0] + (entry[2] - width) / 2.0,
+                    entry[1] + entry[3] + 3.0,
+                ],
+                BLOCKED,
+                false,
+            );
+        }
+    }
+    let hint = "Click a type. Escape closes.";
+    let width = draw.text_width(hint);
+    draw.text(
+        hint,
+        [gui[0] / 2.0 - width / 2.0, gui[1] / 2.0 + 120.0],
+        LABEL,
+        false,
+    );
+}
+
+/// A click on the selector records the entry; the next tick closes the screen
+/// and sends the choice. The hook is read-only, so it cannot act itself.
+pub(crate) fn on_screen_mouse_button_pressed_pre(
+    host: &dyn ClientHost,
+    event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+) -> Flow {
+    if event.screen.id != MOD_SCREEN || host.mod_screen() != Some(MOD_ID) || event.button != 0 {
+        return Flow::Continue;
+    }
+    let gui = [event.screen.rect[2], event.screen.rect[3]];
+    let Some(grid) = runtime::entry_at(gui, event.screen.mouse) else {
+        return Flow::Continue;
+    };
+    with_pending(|pending| *pending = Some(grid));
+    Flow::Cancel
+}
+
+/// The open key's server side: open the view of whichever hand holds a grid.
+struct OpenPayload;
+
+impl IPayloadHandler for OpenPayload {
+    fn handle(
+        &self,
+        _payload: PayloadBytes,
+        context: &mut dyn IPayloadContext,
+    ) -> Result<(), PayloadHandleError> {
+        let Ok(player) = context.player() else {
+            return Ok(());
+        };
+        let uuid = player.uuid();
+        let Ok(host) = context.server_host() else {
+            return Ok(());
+        };
+        open_held(host, uuid);
+        Ok(())
+    }
+}
+
+/// The selector's server side: the chosen type opens its grid, or says which
+/// parent item the pack does not ship.
+struct SelectPayload;
+
+impl IPayloadHandler for SelectPayload {
+    fn handle(
+        &self,
+        payload: PayloadBytes,
+        context: &mut dyn IPayloadContext,
+    ) -> Result<(), PayloadHandleError> {
+        let Ok(player) = context.player() else {
+            return Ok(());
+        };
+        let uuid = player.uuid();
+        let Ok(host) = context.server_host() else {
+            return Ok(());
+        };
+        let Some(grid) = payload
+            .0
+            .first()
+            .copied()
+            .and_then(runtime::GridType::from_index)
+        else {
+            tell(host, uuid, "The universal grid sent an unknown grid type.");
+            return Ok(());
+        };
+        match grid.parent() {
+            Some(parent) => tell(
+                host,
+                uuid,
+                &format!(
+                    "The {} needs {parent}, which this pack does not ship.",
+                    grid.label()
+                ),
+            ),
+            None => open_held(host, uuid),
+        }
+        Ok(())
+    }
+}
+
+/// Open the view of whichever hand holds a grid, or tell the player why not.
+fn open_held(host: &mut dyn ServerHost, uuid: u128) {
+    let Some(player) = host.player(uuid) else {
+        return;
+    };
+    let main = hand_stack(&*host, &player, Hand::Main);
+    let off = hand_stack(&*host, &player, Hand::Off);
+    let holding = |stack: Option<&ItemStack>| match stack.map(ItemStack::item) {
+        Some(item) if grade_of(item).is_some() => runtime::Holding::Grid,
+        _ => runtime::Holding::Other,
+    };
+    match runtime::key_hand(holding(main.as_ref()), holding(off.as_ref())) {
+        Some(runtime::OpenHand::Main) => open_or_tell(host, uuid, Hand::Main),
+        Some(runtime::OpenHand::Off) => open_or_tell(host, uuid, Hand::Off),
+        None => tell(host, uuid, "Hold a Wireless Universal Grid to open it."),
+    }
+}
+
+/// Open `hand`'s bound view, or tell the player why not.
+fn open_or_tell(host: &mut dyn ServerHost, uuid: u128, hand: Hand) {
+    match open(host, uuid, hand) {
+        Ok(()) => {}
+        Err(refusal) => tell(host, uuid, &refusal.message()),
+    }
 }
 
 // --- clicks ----------------------------------------------------------------
