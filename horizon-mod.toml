@@ -8,14 +8,19 @@
 # port ships none of those three items' behaviour (see notes.md, family table).
 id = "universalgrid"
 name = "Universal Grid"
-version = "0.2.0"
+version = "0.2.7"
 description = """A port of Universal Grid for Horizon: two items, the Wireless Universal Grid and
 its creative variant, carried with their models, textures and five locales. The core mechanic is the
 item's: bind it to a placed Refined Storage grid, then use it from any distance to open that grid's
 54-slot network listing and withdraw from or deposit into the network, at upstream's Refined Storage
 costs (1,000 FE buffer, 5 FE per open and per transfer). The creative variant opens without energy.
-The grid-type selector, the keybinds and the radial menu are blocked on three parent items the
-Refined Storage ports do not ship, and the item's own recipe is not carried because it names them."""
+The open keybind is a Controls entry whose press asks the server to open the held grid. The switch
+keybind opens the grid-type selector: its wireless entry opens the held grid, while the crafting
+grid and autocrafting monitor entries name the parent items the Refined Storage ports do not ship,
+and the item's own recipe is not carried because it names them. The selector's entries are drawn
+with the jar's own tab sprites (the one under the mouse is the selected tab). The parent grid screen
+carries the jar's tab strip too: three tabs at its right edge, one per grid type, a click sending the
+same grid-type payload."""
 authors = ["Ultramega", "AdLf0208"]
 # A native package: Rust in src/, compiled by the launcher against the game build [native] pins,
 # beside the carried assets/ and data/. The id is the resource namespace and the only identity.
@@ -29,5 +34,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "0a875da91dbb0fdcb7ba8c42c11341aa229af51a"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

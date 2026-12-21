@@ -8,15 +8,17 @@
 //! What the item does is what the jar is for: bind it to a placed Refined
 //! Storage grid, then use it from any distance to open that grid's 54-slot
 //! network view and withdraw from or deposit into the network, at Refined
-//! Storage's own wireless-grid costs. The universal grid-type selector is a
-//! recorded gap, not a silent omission: see `notes.md`.
+//! Storage's own wireless-grid costs. The grid-type selector is a documented
+//! partial: the switch key opens it, the wireless entry opens, and the other
+//! two entries name the parent items this pack does not ship. See `notes.md`.
 mod runtime;
 mod support;
 
 use mod_api::{
-    self, ComponentTypesEvent, Flow, Hooks, HostSide, LevelTickPostEvent, MenuClickedEvent,
-    MenuClosedEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RightClickBlockEvent,
-    RunModCommandEvent, ServerHost,
+    self, ClientTickPostEvent, ComponentTypesEvent, Flow, Hooks, HostSide, LevelTickPostEvent,
+    MenuClickedEvent, MenuClosedEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RightClickBlockEvent, RunModCommandEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenRenderPostEvent, ServerHost,
 };
 
 /// The mod holds no state of its own: the open views live in [`support`].
@@ -58,6 +60,54 @@ impl Hooks for Mod {
     /// `/universalgrid info|bind|charge`.
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         support::on_register_commands(event);
+    }
+
+    /// The item model property the carried models select on: active when the
+    /// stack is bound, inactive otherwise.
+    fn item_model_property(
+        &self,
+        _host: &dyn mod_api::ClientHost,
+        event: &mut mod_api::ItemModelPropertyEvent<'_>,
+    ) {
+        support::on_item_model_property(event);
+    }
+
+    /// Both items are listed in the parent's creative tab.
+    fn build_creative_mode_tab_contents(
+        &self,
+        _host: &mut dyn mod_api::ClientHost,
+        event: &mut mod_api::BuildCreativeModeTabContentsEvent<'_>,
+    ) {
+        support::on_build_creative_mode_tab_contents(event);
+    }
+
+    /// The open key's press, on the client: it asks the server to open the
+    /// held grid's view (the stack is the server's). The switch key opens this
+    /// mod's own type selector there, and sends a recorded choice.
+    fn client_tick_post(
+        &self,
+        host: &mut dyn mod_api::ClientHost,
+        _event: &mut ClientTickPostEvent,
+    ) {
+        support::on_client_tick_post(host);
+    }
+
+    /// The selector's entries, drawn over this mod's own screen.
+    fn screen_render_post(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        event: &mut ScreenRenderPostEvent<'_>,
+    ) {
+        support::on_screen_render_post(host, event);
+    }
+
+    /// A click on the selector records the entry it hit.
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &dyn mod_api::ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        support::on_screen_mouse_button_pressed_pre(host, event)
     }
 
     /// The bodies of `/universalgrid info|bind|charge`.
